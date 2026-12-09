@@ -29,18 +29,39 @@ export default function App() {
   const [session, setSession] = useState<ActiveSession | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [isSimulatedVideo, setIsSimulatedVideo] = useState(false);
+  const [useVirtualCam, setUseVirtualCam] = useState(false);
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(true);
   const [lobbyError, setLobbyError] = useState<string | null>(null);
 
   const cleanupMediaRef = useRef<(() => void) | null>(null);
+  const mediaInitPromiseRef = useRef<Promise<void> | null>(null);
   const autostartRanRef = useRef(false);
+
+  const loadLocalMedia = useCallback(
+    async (displayName: string, wantMic: boolean, wantCam: boolean, forceVirtual: boolean) => {
+      cleanupMediaRef.current?.();
+      cleanupMediaRef.current = null;
+      const res = await acquireLocalMedia(displayName, wantMic, wantCam, forceVirtual);
+      res.stream.getAudioTracks().forEach((t) => {
+        t.enabled = wantMic;
+      });
+      res.stream.getVideoTracks().forEach((t) => {
+        t.enabled = wantCam;
+      });
+      cleanupMediaRef.current = res.cleanup;
+      setLocalStream(res.stream);
+      setIsSimulatedVideo(res.isSimulatedVideo);
+      return res;
+    },
+    [],
+  );
 
   // Acquire local media once on mount
   useEffect(() => {
     let mounted = true;
-    (async () => {
-      const res = await acquireLocalMedia('Host', true, true);
+    const p = (async () => {
+      const res = await acquireLocalMedia('Host', true, true, false);
       if (!mounted) {
         res.cleanup();
         return;
@@ -49,6 +70,7 @@ export default function App() {
       setLocalStream(res.stream);
       setIsSimulatedVideo(res.isSimulatedVideo);
     })();
+    mediaInitPromiseRef.current = p;
     return () => {
       mounted = false;
       cleanupMediaRef.current?.();
@@ -75,22 +97,22 @@ export default function App() {
     });
   }, [localStream]);
 
+  const toggleVirtualCam = useCallback(async () => {
+    const nextForceVirtual = !useVirtualCam;
+    setUseVirtualCam(nextForceVirtual);
+    await loadLocalMedia('You', micOn, camOn, nextForceVirtual);
+  }, [useVirtualCam, loadLocalMedia, micOn, camOn]);
+
   const refreshVirtualAvatarIfNeeded = useCallback(
     async (displayName: string) => {
-      if (!isSimulatedVideo) return;
-      cleanupMediaRef.current?.();
-      const res = await acquireLocalMedia(displayName, micOn, camOn);
-      cleanupMediaRef.current = res.cleanup;
-      res.stream.getAudioTracks().forEach((t) => {
-        t.enabled = micOn;
-      });
-      res.stream.getVideoTracks().forEach((t) => {
-        t.enabled = camOn;
-      });
-      setLocalStream(res.stream);
-      setIsSimulatedVideo(res.isSimulatedVideo);
+      if (mediaInitPromiseRef.current) {
+        await mediaInitPromiseRef.current.catch(() => {});
+      }
+      if (!localStream || isSimulatedVideo || useVirtualCam) {
+        await loadLocalMedia(displayName, micOn, camOn, useVirtualCam);
+      }
     },
-    [camOn, isSimulatedVideo, micOn],
+    [camOn, isSimulatedVideo, loadLocalMedia, localStream, micOn, useVirtualCam],
   );
 
   const handleCreateRoom = useCallback(
@@ -207,10 +229,12 @@ export default function App() {
       initialSecret={initialRoute.secret}
       localStream={localStream}
       isSimulatedVideo={isSimulatedVideo}
+      useVirtualCam={useVirtualCam}
       micOn={micOn}
       camOn={camOn}
       onToggleMic={toggleMic}
       onToggleCam={toggleCam}
+      onToggleVirtualCam={toggleVirtualCam}
       onCreateRoom={handleCreateRoom}
       onJoinRoom={handleJoinRoom}
       externalError={lobbyError}

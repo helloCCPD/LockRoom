@@ -91,49 +91,77 @@ export function createVirtualAvatarStream(label: string): {
   };
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error('Media timeout')), ms);
+    promise
+      .then((val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      })
+      .catch((err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
 export async function acquireLocalMedia(
   displayName: string,
   wantAudio = true,
   wantVideo = true,
+  forceVirtual = false,
 ): Promise<LocalMediaResult> {
   if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: wantAudio ? { echoCancellation: true, noiseSuppression: true } : false,
-        video: wantVideo
-          ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }
-          : false,
-      });
-      return {
-        stream,
-        isSimulatedVideo: false,
-        hasAudioTrack: stream.getAudioTracks().length > 0,
-        hasVideoTrack: stream.getVideoTracks().length > 0,
-        cleanup: () => stream.getTracks().forEach((t) => t.stop()),
-      };
-    } catch {
-      // Try audio-only before falling back to virtual avatar stream
-      if (wantAudio) {
-        try {
-          const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-          const virtual = createVirtualAvatarStream(displayName);
-          const combined = new MediaStream([
-            ...audioOnly.getAudioTracks(),
-            ...virtual.stream.getVideoTracks(),
-          ]);
-          return {
-            stream: combined,
-            isSimulatedVideo: true,
-            hasAudioTrack: true,
-            hasVideoTrack: combined.getVideoTracks().length > 0,
-            cleanup: () => {
-              audioOnly.getTracks().forEach((t) => t.stop());
-              virtual.stop();
-            },
-          };
-        } catch {
-          // Fall through to full virtual stream
-        }
+    if (!forceVirtual) {
+      try {
+        const stream = await withTimeout(
+          navigator.mediaDevices.getUserMedia({
+            audio: wantAudio ? { echoCancellation: true, noiseSuppression: true } : false,
+            video: wantVideo
+              ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }
+              : false,
+          }),
+          3000,
+        );
+        return {
+          stream,
+          isSimulatedVideo: false,
+          hasAudioTrack: stream.getAudioTracks().length > 0,
+          hasVideoTrack: stream.getVideoTracks().length > 0,
+          cleanup: () => stream.getTracks().forEach((t) => t.stop()),
+        };
+      } catch {
+        // Fall through to audio-only + virtual avatar
+      }
+    }
+
+    if (wantAudio) {
+      try {
+        const audioOnly = await withTimeout(
+          navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true },
+            video: false,
+          }),
+          2000,
+        );
+        const virtual = createVirtualAvatarStream(displayName);
+        const combined = new MediaStream([
+          ...audioOnly.getAudioTracks(),
+          ...virtual.stream.getVideoTracks(),
+        ]);
+        return {
+          stream: combined,
+          isSimulatedVideo: true,
+          hasAudioTrack: true,
+          hasVideoTrack: combined.getVideoTracks().length > 0,
+          cleanup: () => {
+            audioOnly.getTracks().forEach((t) => t.stop());
+            virtual.stop();
+          },
+        };
+      } catch {
+        // Fall through to full virtual stream
       }
     }
   }

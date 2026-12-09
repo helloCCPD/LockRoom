@@ -33,6 +33,8 @@ export function sanitizeDisplayName(input: string): string | null {
   return trimmed;
 }
 
+const EMPTY_ROOM_TTL_MS = 10 * 60 * 1000;
+
 interface InternalRoom {
   code: string;
   participants: Map<string, ParticipantInfo>;
@@ -40,6 +42,7 @@ interface InternalRoom {
   remoteControllerId: string | null;
   pendingControlRequesterId: string | null;
   createdAt: number;
+  lastEmptyAt: number | null;
 }
 
 export type JoinRoomResult =
@@ -49,7 +52,20 @@ export type JoinRoomResult =
 export class RoomRegistry {
   private rooms = new Map<string, InternalRoom>();
 
-  public getRoomSnapshot(rawCode: string): RoomSnapshot | null {
+  private pruneExpiredRooms(now = Date.now()) {
+    for (const [code, room] of this.rooms.entries()) {
+      if (
+        room.participants.size === 0 &&
+        room.lastEmptyAt !== null &&
+        now - room.lastEmptyAt > EMPTY_ROOM_TTL_MS
+      ) {
+        this.rooms.delete(code);
+      }
+    }
+  }
+
+  public getRoomSnapshot(rawCode: string, now = Date.now()): RoomSnapshot | null {
+    this.pruneExpiredRooms(now);
     const code = normalizeRoomCode(rawCode);
     if (!code) return null;
     const room = this.rooms.get(code);
@@ -57,19 +73,22 @@ export class RoomRegistry {
   }
 
   public createRoom(preferredCode?: string): RoomSnapshot {
+    this.pruneExpiredRooms();
     let code = preferredCode ? normalizeRoomCode(preferredCode) : null;
     if (!code || this.rooms.has(code)) {
       do {
         code = generateRoomCode();
       } while (this.rooms.has(code));
     }
+    const now = Date.now();
     const room: InternalRoom = {
       code,
       participants: new Map(),
       screenSharerId: null,
       remoteControllerId: null,
       pendingControlRequesterId: null,
-      createdAt: Date.now(),
+      createdAt: now,
+      lastEmptyAt: now,
     };
     this.rooms.set(code, room);
     return this.toSnapshot(room);
@@ -82,7 +101,10 @@ export class RoomRegistry {
     micOn: boolean;
     camOn: boolean;
     createIfMissing?: boolean;
+    now?: number;
   }): JoinRoomResult {
+    const now = params.now ?? Date.now();
+    this.pruneExpiredRooms(now);
     const code = normalizeRoomCode(params.rawCode);
     if (!code) {
       return {
@@ -134,6 +156,7 @@ export class RoomRegistry {
     };
 
     room.participants.set(params.participantId, participant);
+    room.lastEmptyAt = null;
     return {
       ok: true,
       room: this.toSnapshot(room),
@@ -141,7 +164,11 @@ export class RoomRegistry {
     };
   }
 
-  public leaveRoom(rawCode: string, participantId: string): {
+  public leaveRoom(
+    rawCode: string,
+    participantId: string,
+    now = Date.now(),
+  ): {
     room: RoomSnapshot | null;
     controlRevoked: boolean;
   } {
@@ -171,7 +198,7 @@ export class RoomRegistry {
     }
 
     if (room.participants.size === 0) {
-      this.rooms.delete(code);
+      room.lastEmptyAt = now;
       return { room: null, controlRevoked };
     }
 

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useMeetingRoom } from '../hooks/useMeetingRoom.ts';
 import type { RemoteControlEvent } from '../shared/types.ts';
+import { copyTextToClipboard } from '../utils/clipboard.ts';
 import { acquireDisplayMedia } from '../utils/mediaCapture.ts';
 import { VideoTile } from './VideoTile.tsx';
 import { ScreenShareStage } from './ScreenShareStage.tsx';
@@ -65,6 +66,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
   const [drawerTab, setDrawerTab] = useState<'chat' | 'files' | 'people'>('chat');
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [manualCopyText, setManualCopyText] = useState<string | null>(null);
   const [autoPipOnLeave, setAutoPipOnLeave] = useState(true);
   const [miniPlayerOpen, setMiniPlayerOpen] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
@@ -304,10 +306,15 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
             <button
               type="button"
               data-testid="copy-room-code"
-              onClick={() => {
-                navigator.clipboard?.writeText(roomCode).catch(() => {});
-                setCopiedCode(true);
-                setTimeout(() => setCopiedCode(false), 1800);
+              onClick={async () => {
+                const ok = await copyTextToClipboard(roomCode);
+                if (ok) {
+                  setManualCopyText(null);
+                  setCopiedCode(true);
+                  setTimeout(() => setCopiedCode(false), 1800);
+                } else {
+                  setManualCopyText(roomCode);
+                }
               }}
               className="px-2.5 py-1 rounded-md bg-[#131B2B] hover:bg-[#1B263B] border border-[#243047] font-mono text-xs text-sky-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
@@ -322,10 +329,15 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
             <button
               type="button"
               data-testid="copy-invite-link"
-              onClick={() => {
-                navigator.clipboard?.writeText(inviteUrl).catch(() => {});
-                setCopiedInvite(true);
-                setTimeout(() => setCopiedInvite(false), 1800);
+              onClick={async () => {
+                const ok = await copyTextToClipboard(inviteUrl);
+                if (ok) {
+                  setManualCopyText(null);
+                  setCopiedInvite(true);
+                  setTimeout(() => setCopiedInvite(false), 1800);
+                } else {
+                  setManualCopyText(inviteUrl);
+                }
               }}
               className="hidden md:flex px-2.5 py-1 rounded-md bg-[#131B2B] hover:bg-[#1B263B] border border-[#243047] text-xs text-slate-200 items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
@@ -370,6 +382,27 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
       {/* Main Content + Side Drawer */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <main className="flex-1 flex flex-col min-w-0 p-4 lg:p-5 overflow-y-auto">
+          {manualCopyText && (
+            <div className="mb-3 px-3 py-2 rounded-lg bg-[#131B2B] border border-sky-400/40 text-xs text-slate-200 flex items-center gap-3">
+              <span className="text-slate-400 shrink-0">Copy manually:</span>
+              <input
+                type="text"
+                readOnly
+                value={manualCopyText}
+                onFocus={(e) => e.currentTarget.select()}
+                aria-label="Copy room code or link"
+                className="flex-1 min-w-0 px-2.5 py-1 rounded bg-[#090D14] border border-[#243047] font-mono text-xs text-sky-300 select-all"
+              />
+              <button
+                type="button"
+                onClick={() => setManualCopyText(null)}
+                className="text-slate-400 hover:text-white underline cursor-pointer shrink-0"
+              >
+                Close
+              </button>
+            </div>
+          )}
+
           {shareError && (
             <div className="mb-3 px-4 py-2.5 rounded-lg bg-amber-950/50 border border-amber-500/40 text-amber-200 text-xs flex items-center justify-between gap-3">
               <span>{shareError}</span>

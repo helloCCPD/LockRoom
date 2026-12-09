@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   FileText,
   Lock,
   MessageSquare,
@@ -19,6 +20,7 @@ import type {
   RoomSnapshot,
   SharedFileItem,
 } from '../shared/types.ts';
+import { copyTextToClipboard } from '../utils/clipboard.ts';
 
 type DrawerTab = 'chat' | 'files' | 'people';
 
@@ -64,6 +66,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
   const [draft, setDraft] = useState('');
   const [fileError, setFileError] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [showManualInvite, setShowManualInvite] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!open) return null;
@@ -316,16 +319,40 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => {
-                navigator.clipboard?.writeText(inviteUrl).catch(() => {});
-                setCopiedInvite(true);
-                setTimeout(() => setCopiedInvite(false), 1800);
+              onClick={async () => {
+                const ok = await copyTextToClipboard(inviteUrl);
+                if (ok) {
+                  setShowManualInvite(false);
+                  setCopiedInvite(true);
+                  setTimeout(() => setCopiedInvite(false), 1800);
+                } else {
+                  setShowManualInvite(true);
+                }
               }}
               className="w-full py-2 px-3 rounded-lg bg-[#1A2436] hover:bg-[#222F47] border border-[#2D3C56] text-xs font-medium text-white flex items-center justify-center gap-1.5 cursor-pointer"
             >
               {copiedInvite ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copiedInvite ? 'Copied Invite Link' : 'Copy Invite Link with Key'}</span>
             </button>
+            {showManualInvite && (
+              <input
+                type="text"
+                readOnly
+                value={inviteUrl}
+                onFocus={(e) => e.currentTarget.select()}
+                aria-label="Manual invite link"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[#080B12] border border-sky-400/40 font-mono text-[11px] text-sky-300 select-all"
+              />
+            )}
+            <a
+              href="/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full py-2 px-3 rounded-lg bg-[#131B2B] hover:bg-[#1B263B] border border-[#243047] text-xs font-medium text-slate-200 flex items-center justify-center gap-1.5"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-sky-400" />
+              <span>Open 2nd Tab on This Computer</span>
+            </a>
           </div>
 
           <div>

@@ -26,6 +26,9 @@ export const VideoTile: React.FC<VideoTileProps> = ({
     if (el.srcObject !== stream) {
       setVideoReady(false);
       el.srcObject = stream;
+      if (stream) {
+        el.play().catch(() => {});
+      }
     }
   }, [stream]);
 

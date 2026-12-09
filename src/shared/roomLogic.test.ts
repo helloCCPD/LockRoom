@@ -115,3 +115,36 @@ test('RoomRegistry handles screen sharing and remote mouse control permissions c
   assert.equal(stopShare.room?.remoteControllerId, null);
   assert.equal(registry.isAuthorizedRemoteController(created.code, 'p2', 'p1'), false);
 });
+
+test('RoomRegistry keeps empty rooms alive for 10-minute grace period and expires them afterward', () => {
+  const registry = new RoomRegistry();
+  const created = registry.createRoom('N7P3-Q8W4');
+
+  const joinRes = registry.joinRoom({
+    rawCode: created.code,
+    participantId: 'p1',
+    rawName: 'Host',
+    micOn: true,
+    camOn: true,
+  });
+  assert.equal(joinRes.ok, true);
+
+  const t0 = 1_700_000_000_000;
+  registry.leaveRoom(created.code, 'p1', t0);
+
+  // Within grace TTL (5 minutes later), room stays joinable so tab reload works
+  assert.notEqual(registry.getRoomSnapshot(created.code, t0 + 5 * 60 * 1000), null);
+  const rejoin = registry.joinRoom({
+    rawCode: created.code,
+    participantId: 'p2',
+    rawName: 'Guest',
+    micOn: true,
+    camOn: true,
+    now: t0 + 5 * 60 * 1000,
+  });
+  assert.equal(rejoin.ok, true);
+
+  // Leave again and advance past 10 minutes
+  registry.leaveRoom(created.code, 'p2', t0 + 6 * 60 * 1000);
+  assert.equal(registry.getRoomSnapshot(created.code, t0 + 16 * 60 * 1000 + 1), null);
+});

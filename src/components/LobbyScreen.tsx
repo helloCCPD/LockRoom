@@ -9,11 +9,12 @@ import {
   MicOff,
   Plus,
   ShieldCheck,
-  Users,
+  Sparkles,
   Video,
   VideoOff,
 } from 'lucide-react';
 import { normalizeRoomCode, sanitizeDisplayName } from '../shared/roomLogic.ts';
+import { copyTextToClipboard } from '../utils/clipboard.ts';
 
 interface LobbyScreenProps {
   initialCode?: string;
@@ -21,10 +22,12 @@ interface LobbyScreenProps {
   initialName?: string;
   localStream: MediaStream | null;
   isSimulatedVideo: boolean;
+  useVirtualCam: boolean;
   micOn: boolean;
   camOn: boolean;
   onToggleMic: () => void;
   onToggleCam: () => void;
+  onToggleVirtualCam: () => void;
   onCreateRoom: (name: string) => Promise<void>;
   onJoinRoom: (params: { code: string; secret: string; name: string }) => Promise<void>;
   externalError?: string | null;
@@ -36,10 +39,12 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   initialName = '',
   localStream,
   isSimulatedVideo,
+  useVirtualCam,
   micOn,
   camOn,
   onToggleMic,
   onToggleCam,
+  onToggleVirtualCam,
   onCreateRoom,
   onJoinRoom,
   externalError,
@@ -217,10 +222,10 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                   </div>
                 )}
 
-                <div className="absolute inset-x-0 bottom-0 p-4 bg-gradient-to-t from-black/85 via-black/40 to-transparent flex items-center justify-between gap-4">
-                  <div className="text-xs text-slate-300 truncate">
-                    {isSimulatedVideo
-                      ? 'Virtual studio feed active (no physical camera detected)'
+                <div className="absolute inset-x-0 bottom-0 p-3 sm:p-4 bg-gradient-to-t from-black/85 via-black/40 to-transparent flex flex-wrap items-center justify-between gap-2 sm:gap-4">
+                  <div className="text-xs text-slate-300 truncate min-w-0">
+                    {useVirtualCam || isSimulatedVideo
+                      ? 'Virtual studio feed active'
                       : 'Local camera ready'}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -228,7 +233,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                       type="button"
                       onClick={onToggleMic}
                       aria-label={micOn ? 'Mute microphone' : 'Unmute microphone'}
-                      className={`h-10 px-3.5 rounded-lg border text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer ${
+                      className={`h-9 sm:h-10 px-3 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
                         micOn
                           ? 'bg-[#172033] border-slate-700 text-slate-100 hover:bg-[#1E293B]'
                           : 'bg-rose-500/15 border-rose-500/40 text-rose-300 hover:bg-rose-500/25'
@@ -241,7 +246,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                       type="button"
                       onClick={onToggleCam}
                       aria-label={camOn ? 'Turn camera off' : 'Turn camera on'}
-                      className={`h-10 px-3.5 rounded-lg border text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer ${
+                      className={`h-9 sm:h-10 px-3 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
                         camOn
                           ? 'bg-[#172033] border-slate-700 text-slate-100 hover:bg-[#1E293B]'
                           : 'bg-rose-500/15 border-rose-500/40 text-rose-300 hover:bg-rose-500/25'
@@ -249,6 +254,19 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                     >
                       {camOn ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
                       <span>{camOn ? 'Cam On' : 'Cam Off'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onToggleVirtualCam}
+                      aria-label={useVirtualCam ? 'Switch to hardware camera' : 'Switch to virtual studio camera'}
+                      className={`h-9 sm:h-10 px-3 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        useVirtualCam
+                          ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                          : 'bg-[#172033] border-slate-700 text-slate-200 hover:bg-[#1E293B]'
+                      }`}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{useVirtualCam ? 'Virtual On' : 'Virtual Cam'}</span>
                     </button>
                   </div>
                 </div>
@@ -389,10 +407,12 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               <button
                 type="button"
                 aria-label="Copy sample room link format"
-                onClick={() => {
-                  navigator.clipboard?.writeText(`${window.location.origin}/room/K7M4-P9X2#key=secret`).catch(() => {});
-                  setCopiedHelp(true);
-                  setTimeout(() => setCopiedHelp(false), 1800);
+                onClick={async () => {
+                  const ok = await copyTextToClipboard(`${window.location.origin}/room/K7M4-P9X2#key=secret`);
+                  if (ok) {
+                    setCopiedHelp(true);
+                    setTimeout(() => setCopiedHelp(false), 1800);
+                  }
                 }}
                 className="text-slate-400 hover:text-white p-1 rounded cursor-pointer"
               >
