@@ -5,6 +5,10 @@ import {
   deriveRoomCrypto,
   encryptBytes,
   encryptJson,
+  generateEcdhKeyPair,
+  unwrapRoomSecretFromPeer,
+  wrapRoomSecretForPeer,
+  type EphemeralEcdhPair,
   type RoomCryptoContext,
 } from '../utils/e2ee.ts';
 import type {
@@ -51,6 +55,7 @@ export interface IncomingFileBuffer {
 export interface UseMeetingRoomOptions {
   roomCode: string;
   roomSecret: string;
+  hasExplicitSecret: boolean;
   displayName: string;
   localStream: MediaStream | null;
   screenStream: MediaStream | null;
@@ -58,6 +63,7 @@ export interface UseMeetingRoomOptions {
   camOn: boolean;
   screenSharing: boolean;
   createIfMissing?: boolean;
+  onSecretResolved?: (secret: string) => void;
   onJoinError?: (message: string, code: string) => void;
   onRemoteControlInput?: (event: RemoteControlEvent, senderName: string) => void;
 }
@@ -66,6 +72,7 @@ export function useMeetingRoom(options: UseMeetingRoomOptions) {
   const {
     roomCode,
     roomSecret,
+    hasExplicitSecret,
     displayName,
     localStream,
     screenStream,
@@ -73,6 +80,7 @@ export function useMeetingRoom(options: UseMeetingRoomOptions) {
     camOn,
     screenSharing,
     createIfMissing,
+    onSecretResolved,
     onJoinError,
     onRemoteControlInput,
   } = options;
@@ -95,17 +103,32 @@ export function useMeetingRoom(options: UseMeetingRoomOptions) {
   const selfIdRef = useRef<string | null>(null);
   const roomRef = useRef<RoomSnapshot | null>(null);
   const cryptoRef = useRef<RoomCryptoContext | null>(null);
+  const hasVerifiedKeyRef = useRef<boolean>(hasExplicitSecret);
+  const ecdhPairRef = useRef<EphemeralEcdhPair | null>(null);
+  const initialSecretRef = useRef<string>(roomSecret);
+  const initialHasExplicitRef = useRef<boolean>(hasExplicitSecret);
+  const pendingChatRef = useRef<
+    Array<Extract<ServerSignalMessage, { type: 'chat:relay' }>>
+  >([]);
+  const pendingFilesRef = useRef<
+    Array<
+      | Extract<ServerSignalMessage, { type: 'file:announce' }>
+      | Extract<ServerSignalMessage, { type: 'file:chunk' }>
+    >
+  >([]);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const dataChannelsRef = useRef<Map<string, RTCDataChannel>>(new Map());
   const incomingFilesRef = useRef<Map<string, IncomingFileBuffer>>(new Map());
   const localStreamRef = useRef<MediaStream | null>(localStream);
   const screenStreamRef = useRef<MediaStream | null>(screenStream);
+  const onSecretResolvedRef = useRef(onSecretResolved);
   const onJoinErrorRef = useRef(onJoinError);
   const onRemoteControlInputRef = useRef(onRemoteControlInput);
   const clickSeqRef = useRef(0);
 
   localStreamRef.current = localStream;
   screenStreamRef.current = screenStream;
+  onSecretResolvedRef.current = onSecretResolved;
   onJoinErrorRef.current = onJoinError;
   onRemoteControlInputRef.current = onRemoteControlInput;
 
@@ -342,16 +365,142 @@ export function useMeetingRoom(options: UseMeetingRoomOptions) {
     [getOrCreatePeer],
   );
 
-  // Derive E2EE key and connect WebSocket
+  // Derive E2EE key (or prepare ECDH key exchange) and connect WebSocket
   useEffect(() => {
     let cancelled = false;
     let ws: WebSocket | null = null;
 
+    const processChatRelay = async (
+      msg: Extract<ServerSignalMessage, { type: 'chat:relay' }>,
+      activeCtx: RoomCryptoContext,
+    ) => {
+      try {
+        const decrypted = await decryptJson<{ text: string }>(activeCtx.aesKey, msg.envelope);
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === msg.id)) return prev;
+          return [
+            ...prev,
+            {
+              id: msg.id,
+              senderId: msg.senderId,
+              senderName: msg.senderName,
+              text: decrypted.text,
+              timestamp: msg.timestamp,
+            },
+          ];
+        });
+      } catch {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === msg.id)) return prev;
+          return [
+            ...prev,
+            {
+              id: msg.id,
+              senderId: msg.senderId,
+              senderName: msg.senderName,
+              text: '[Encrypted message could not be decrypted with current key]',
+              timestamp: msg.timestamp,
+            },
+          ];
+        });
+      }
+    };
+
+    const processFileAnnounce = async (
+      msg: Extract<ServerSignalMessage, { type: 'file:announce' }>,
+      activeCtx: RoomCryptoContext,
+    ) => {
+      try {
+        const meta = await decryptJson<{ name: string; size: number; mimeType: string }>(
+          activeCtx.aesKey,
+          msg.metaEnvelope,
+        );
+        incomingFilesRef.current.set(msg.id, {
+          id: msg.id,
+          senderId: msg.senderId,
+          senderName: msg.senderName,
+          name: meta.name,
+          size: meta.size,
+          mimeType: meta.mimeType,
+          totalChunks: msg.totalChunks,
+          receivedChunks: new Map(),
+          timestamp: msg.timestamp,
+        });
+        setFiles((prev) => [
+          ...prev,
+          {
+            id: msg.id,
+            senderId: msg.senderId,
+            senderName: msg.senderName,
+            name: meta.name,
+            size: meta.size,
+            mimeType: meta.mimeType,
+            timestamp: msg.timestamp,
+            status: 'sending',
+            progress: 0,
+          },
+        ]);
+      } catch {
+        // Key mismatch
+      }
+    };
+
+    const processFileChunk = async (
+      msg: Extract<ServerSignalMessage, { type: 'file:chunk' }>,
+      activeCtx: RoomCryptoContext,
+    ) => {
+      const buf = incomingFilesRef.current.get(msg.fileId);
+      if (!buf) return;
+      try {
+        const decryptedChunk = await decryptBytes(activeCtx.aesKey, msg.envelope);
+        buf.receivedChunks.set(msg.index, decryptedChunk);
+        const pct = Math.round((buf.receivedChunks.size / buf.totalChunks) * 100);
+
+        if (buf.receivedChunks.size >= buf.totalChunks) {
+          const ordered = new Uint8Array(buf.size);
+          let offset = 0;
+          for (let i = 0; i < buf.totalChunks; i++) {
+            const chunk = buf.receivedChunks.get(i);
+            if (chunk) {
+              ordered.set(chunk, offset);
+              offset += chunk.byteLength;
+            }
+          }
+          const blob = new Blob([ordered], {
+            type: buf.mimeType || 'application/octet-stream',
+          });
+          const downloadUrl = URL.createObjectURL(blob);
+          setFiles((prev) =>
+            prev.map((f) =>
+              f.id === msg.fileId ? { ...f, status: 'ready', progress: 100, downloadUrl } : f,
+            ),
+          );
+          incomingFilesRef.current.delete(msg.fileId);
+        } else {
+          setFiles((prev) =>
+            prev.map((f) => (f.id === msg.fileId ? { ...f, progress: pct } : f)),
+          );
+        }
+      } catch {
+        setFiles((prev) =>
+          prev.map((f) => (f.id === msg.fileId ? { ...f, status: 'error' } : f)),
+        );
+      }
+    };
+
     (async () => {
-      const ctx = await deriveRoomCrypto(roomSecret);
+      ecdhPairRef.current = await generateEcdhKeyPair();
       if (cancelled) return;
-      cryptoRef.current = ctx;
-      setCryptoCtx(ctx);
+
+      if (initialHasExplicitRef.current && initialSecretRef.current) {
+        const ctx = await deriveRoomCrypto(initialSecretRef.current);
+        if (cancelled) return;
+        cryptoRef.current = ctx;
+        hasVerifiedKeyRef.current = true;
+        setCryptoCtx(ctx);
+      } else {
+        hasVerifiedKeyRef.current = false;
+      }
 
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${proto}//${window.location.host}/ws`;
@@ -386,6 +535,12 @@ export function useMeetingRoom(options: UseMeetingRoomOptions) {
             setSelfId(msg.selfId);
             setRoom(msg.room);
             syncPeers(msg.room, msg.selfId);
+            if (!hasVerifiedKeyRef.current && ecdhPairRef.current) {
+              sendWs({
+                type: 'e2ee:key-request',
+                publicJwk: ecdhPairRef.current.publicJwk,
+              });
+            }
             break;
           }
 
@@ -405,6 +560,69 @@ export function useMeetingRoom(options: UseMeetingRoomOptions) {
             }
             if (selfIdRef.current) {
               syncPeers(msg.room, selfIdRef.current);
+            }
+            if (!hasVerifiedKeyRef.current && ecdhPairRef.current) {
+              sendWs({
+                type: 'e2ee:key-request',
+                publicJwk: ecdhPairRef.current.publicJwk,
+              });
+            }
+            break;
+          }
+
+          case 'e2ee:key-request': {
+            if (!hasVerifiedKeyRef.current || !cryptoRef.current) return;
+            if (!ecdhPairRef.current) {
+              ecdhPairRef.current = await generateEcdhKeyPair();
+            }
+            try {
+              const envelope = await wrapRoomSecretForPeer(
+                ecdhPairRef.current.privateKey,
+                msg.publicJwk,
+                cryptoRef.current.secret,
+              );
+              sendWs({
+                type: 'e2ee:key-grant',
+                targetId: msg.fromId,
+                senderPublicJwk: ecdhPairRef.current.publicJwk,
+                envelope,
+              });
+            } catch {
+              // Ignore malformed peer key
+            }
+            break;
+          }
+
+          case 'e2ee:key-grant': {
+            if (hasVerifiedKeyRef.current || !ecdhPairRef.current) return;
+            try {
+              const resolvedSecret = await unwrapRoomSecretFromPeer(
+                ecdhPairRef.current.privateKey,
+                msg.senderPublicJwk,
+                msg.envelope,
+              );
+              const ctx = await deriveRoomCrypto(resolvedSecret);
+              if (cancelled) return;
+              cryptoRef.current = ctx;
+              hasVerifiedKeyRef.current = true;
+              setCryptoCtx(ctx);
+              onSecretResolvedRef.current?.(resolvedSecret);
+
+              // Flush any messages or files buffered while key exchange completed
+              const queuedChat = pendingChatRef.current.splice(0);
+              for (const chatMsg of queuedChat) {
+                await processChatRelay(chatMsg, ctx);
+              }
+              const queuedFiles = pendingFilesRef.current.splice(0);
+              for (const fileMsg of queuedFiles) {
+                if (fileMsg.type === 'file:announce') {
+                  await processFileAnnounce(fileMsg, ctx);
+                } else {
+                  await processFileChunk(fileMsg, ctx);
+                }
+              }
+            } catch {
+              // Ignore invalid key grant
             }
             break;
           }
@@ -454,123 +672,31 @@ export function useMeetingRoom(options: UseMeetingRoomOptions) {
 
           case 'chat:relay': {
             const activeCtx = cryptoRef.current;
-            if (!activeCtx) return;
-            try {
-              const decrypted = await decryptJson<{ text: string }>(
-                activeCtx.aesKey,
-                msg.envelope,
-              );
-              setMessages((prev) => {
-                if (prev.some((m) => m.id === msg.id)) return prev;
-                return [
-                  ...prev,
-                  {
-                    id: msg.id,
-                    senderId: msg.senderId,
-                    senderName: msg.senderName,
-                    text: decrypted.text,
-                    timestamp: msg.timestamp,
-                  },
-                ];
-              });
-            } catch {
-              setMessages((prev) => {
-                if (prev.some((m) => m.id === msg.id)) return prev;
-                return [
-                  ...prev,
-                  {
-                    id: msg.id,
-                    senderId: msg.senderId,
-                    senderName: msg.senderName,
-                    text: '[Encrypted message could not be decrypted with current key]',
-                    timestamp: msg.timestamp,
-                  },
-                ];
-              });
+            if (!activeCtx || !hasVerifiedKeyRef.current) {
+              pendingChatRef.current.push(msg);
+              return;
             }
+            await processChatRelay(msg, activeCtx);
             break;
           }
 
           case 'file:announce': {
             const activeCtx = cryptoRef.current;
-            if (!activeCtx) return;
-            try {
-              const meta = await decryptJson<{ name: string; size: number; mimeType: string }>(
-                activeCtx.aesKey,
-                msg.metaEnvelope,
-              );
-              incomingFilesRef.current.set(msg.id, {
-                id: msg.id,
-                senderId: msg.senderId,
-                senderName: msg.senderName,
-                name: meta.name,
-                size: meta.size,
-                mimeType: meta.mimeType,
-                totalChunks: msg.totalChunks,
-                receivedChunks: new Map(),
-                timestamp: msg.timestamp,
-              });
-              setFiles((prev) => [
-                ...prev,
-                {
-                  id: msg.id,
-                  senderId: msg.senderId,
-                  senderName: msg.senderName,
-                  name: meta.name,
-                  size: meta.size,
-                  mimeType: meta.mimeType,
-                  timestamp: msg.timestamp,
-                  status: 'sending',
-                  progress: 0,
-                },
-              ]);
-            } catch {
-              // Key mismatch
+            if (!activeCtx || !hasVerifiedKeyRef.current) {
+              pendingFilesRef.current.push(msg);
+              return;
             }
+            await processFileAnnounce(msg, activeCtx);
             break;
           }
 
           case 'file:chunk': {
             const activeCtx = cryptoRef.current;
-            const buf = incomingFilesRef.current.get(msg.fileId);
-            if (!activeCtx || !buf) return;
-            try {
-              const decryptedChunk = await decryptBytes(activeCtx.aesKey, msg.envelope);
-              buf.receivedChunks.set(msg.index, decryptedChunk);
-              const pct = Math.round((buf.receivedChunks.size / buf.totalChunks) * 100);
-
-              if (buf.receivedChunks.size >= buf.totalChunks) {
-                const ordered = new Uint8Array(buf.size);
-                let offset = 0;
-                for (let i = 0; i < buf.totalChunks; i++) {
-                  const chunk = buf.receivedChunks.get(i);
-                  if (chunk) {
-                    ordered.set(chunk, offset);
-                    offset += chunk.byteLength;
-                  }
-                }
-                const blob = new Blob([ordered], {
-                  type: buf.mimeType || 'application/octet-stream',
-                });
-                const downloadUrl = URL.createObjectURL(blob);
-                setFiles((prev) =>
-                  prev.map((f) =>
-                    f.id === msg.fileId
-                      ? { ...f, status: 'ready', progress: 100, downloadUrl }
-                      : f,
-                  ),
-                );
-                incomingFilesRef.current.delete(msg.fileId);
-              } else {
-                setFiles((prev) =>
-                  prev.map((f) => (f.id === msg.fileId ? { ...f, progress: pct } : f)),
-                );
-              }
-            } catch {
-              setFiles((prev) =>
-                prev.map((f) => (f.id === msg.fileId ? { ...f, status: 'error' } : f)),
-              );
+            if (!activeCtx || !hasVerifiedKeyRef.current) {
+              pendingFilesRef.current.push(msg);
+              return;
             }
+            await processFileChunk(msg, activeCtx);
             break;
           }
 
@@ -651,7 +777,7 @@ export function useMeetingRoom(options: UseMeetingRoomOptions) {
       peersRef.current.clear();
       dataChannelsRef.current.clear();
     };
-  }, [roomCode, roomSecret, displayName, createIfMissing, getOrCreatePeer, sendWs, syncPeers]);
+  }, [roomCode, displayName, createIfMissing, getOrCreatePeer, sendWs, syncPeers]);
 
   // Push media state changes to server
   useEffect(() => {

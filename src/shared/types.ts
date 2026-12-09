@@ -139,6 +139,16 @@ export type ClientSignalMessage =
       type: 'control:input';
       targetId: string;
       envelope: EncryptedEnvelope;
+    }
+  | {
+      type: 'e2ee:key-request';
+      publicJwk: JsonWebKey;
+    }
+  | {
+      type: 'e2ee:key-grant';
+      targetId: string;
+      senderPublicJwk: JsonWebKey;
+      envelope: EncryptedEnvelope;
     };
 
 // Server -> Client WebSocket messages
@@ -214,5 +224,16 @@ export type ServerSignalMessage =
   | {
       type: 'control:input';
       fromId: string;
+      envelope: EncryptedEnvelope;
+    }
+  | {
+      type: 'e2ee:key-request';
+      fromId: string;
+      publicJwk: JsonWebKey;
+    }
+  | {
+      type: 'e2ee:key-grant';
+      fromId: string;
+      senderPublicJwk: JsonWebKey;
       envelope: EncryptedEnvelope;
     };

@@ -43,7 +43,6 @@ export async function deriveRoomCrypto(secret: string): Promise<RoomCryptoContex
   const encoder = new TextEncoder();
   const secretBytes = encoder.encode(secret.trim());
 
-  // SHA-256 of the secret produces both a 256-bit AES-GCM key and a verifiable fingerprint
   const hashBuffer = await subtle.digest('SHA-256', secretBytes);
   const rawKeyBytes = new Uint8Array(hashBuffer);
 
@@ -55,7 +54,6 @@ export async function deriveRoomCrypto(secret: string): Promise<RoomCryptoContex
     ['encrypt', 'decrypt'],
   );
 
-  // Secondary hash for public verification fingerprint (safe to display in UI)
   const fpBuffer = await subtle.digest(
     'SHA-256',
     encoder.encode(`lockroom-fp:${secret.trim()}`),
@@ -108,11 +106,67 @@ export async function decryptJson<T>(aesKey: CryptoKey, envelope: EncryptedEnvel
   return JSON.parse(json) as T;
 }
 
-/**
- * Lightweight frame cipher for WebRTC Insertable Streams (Encoded Transforms).
- * Preserves the unencrypted media codec header bytes so packetization stays valid
- * while encrypting payload bytes with the E2EE room key.
- */
+export interface EphemeralEcdhPair {
+  privateKey: CryptoKey;
+  publicKey: CryptoKey;
+  publicJwk: JsonWebKey;
+}
+
+export async function generateEcdhKeyPair(): Promise<EphemeralEcdhPair> {
+  const subtle = getSubtle();
+  const pair = await subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveKey'],
+  );
+  const publicJwk = await subtle.exportKey('jwk', pair.publicKey);
+  return {
+    privateKey: pair.privateKey,
+    publicKey: pair.publicKey,
+    publicJwk,
+  };
+}
+
+async function deriveEcdhWrappingKey(
+  myPrivateKey: CryptoKey,
+  peerPublicJwk: JsonWebKey,
+): Promise<CryptoKey> {
+  const subtle = getSubtle();
+  const peerPublicKey = await subtle.importKey(
+    'jwk',
+    peerPublicJwk,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    [],
+  );
+  return subtle.deriveKey(
+    { name: 'ECDH', public: peerPublicKey },
+    myPrivateKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+export async function wrapRoomSecretForPeer(
+  myPrivateKey: CryptoKey,
+  peerPublicJwk: JsonWebKey,
+  roomSecret: string,
+): Promise<EncryptedEnvelope> {
+  const wrappingKey = await deriveEcdhWrappingKey(myPrivateKey, peerPublicJwk);
+  return encryptJson(wrappingKey, { secret: roomSecret });
+}
+
+export async function unwrapRoomSecretFromPeer(
+  myPrivateKey: CryptoKey,
+  senderPublicJwk: JsonWebKey,
+  envelope: EncryptedEnvelope,
+): Promise<string> {
+  const wrappingKey = await deriveEcdhWrappingKey(myPrivateKey, senderPublicJwk);
+  const decoded = await decryptJson<{ secret: string }>(wrappingKey, envelope);
+  return decoded.secret;
+}
+
 export function transformMediaFramePayload(
   frameData: Uint8Array,
   rawKeyBytes: Uint8Array,

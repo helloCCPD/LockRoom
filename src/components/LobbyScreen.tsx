@@ -127,7 +127,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
       setLocalError('Enter a valid 8-character room code (example: K7M4-P9X2).');
       return;
     }
-    const secretToUse = joinSecret.trim() || normalized;
+    const secretToUse = joinSecret.trim();
     setSubmitting('join');
     try {
       await onJoinRoom({
@@ -345,7 +345,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                   <div className="flex items-center justify-between mb-1.5">
                     <label htmlFor="e2ee-key-input" className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
                       <KeyRound className="w-3.5 h-3.5 text-slate-400" />
-                      <span>Encryption Key (optional if in invite link)</span>
+                      <span>Encryption Key (auto-synced with room code)</span>
                     </label>
                     {!showKeyInput && (
                       <button
@@ -363,7 +363,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                       type="text"
                       value={joinSecret}
                       onChange={(e) => setJoinSecret(e.target.value)}
-                      placeholder="Auto-filled from invite link #key=..."
+                      placeholder="Optional — auto-exchanged via ECDH when joining by code"
                       className="w-full h-10 px-3.5 rounded-lg bg-[#090D14] border border-[#263246] text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-sky-400 font-mono text-xs"
                     />
                   )}

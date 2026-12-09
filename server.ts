@@ -342,6 +342,36 @@ async function startServer() {
           });
           break;
         }
+
+        case 'e2ee:key-request': {
+          if (!msg.publicJwk) return;
+          broadcastToRoom(
+            roomCode,
+            {
+              type: 'e2ee:key-request',
+              fromId: session.id,
+              publicJwk: msg.publicJwk,
+            },
+            session.id,
+          );
+          break;
+        }
+
+        case 'e2ee:key-grant': {
+          if (!msg.targetId || !msg.senderPublicJwk || !msg.envelope?.iv || !msg.envelope?.ct) {
+            return;
+          }
+          const targetExists = snapshot.participants.some((p) => p.id === msg.targetId);
+          if (targetExists && msg.targetId !== session.id) {
+            sendToClient(msg.targetId, {
+              type: 'e2ee:key-grant',
+              fromId: session.id,
+              senderPublicJwk: msg.senderPublicJwk,
+              envelope: msg.envelope,
+            });
+          }
+          break;
+        }
       }
     });
 

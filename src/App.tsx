@@ -8,6 +8,7 @@ import { acquireLocalMedia } from './utils/mediaCapture.ts';
 interface ActiveSession {
   code: string;
   secret: string;
+  hasExplicitSecret: boolean;
   name: string;
   createIfMissing: boolean;
 }
@@ -110,6 +111,7 @@ export default function App() {
       setSession({
         code: data.code,
         secret,
+        hasExplicitSecret: true,
         name: displayName,
         createIfMissing: true,
       });
@@ -121,7 +123,9 @@ export default function App() {
     async (params: { code: string; secret: string; name: string }) => {
       setLobbyError(null);
       await refreshVirtualAvatarIfNeeded(params.name);
-      const checkRes = await fetch(`/api/rooms/${encodeURIComponent(params.code)}`);
+      const checkRes = await fetch(`/api/rooms/${encodeURIComponent(params.code)}`, {
+        cache: 'no-store',
+      });
       if (checkRes.ok) {
         const info = (await checkRes.json()) as {
           exists: boolean;
@@ -138,14 +142,18 @@ export default function App() {
         }
       }
 
+      const explicit = Boolean(params.secret.trim());
       window.history.replaceState(
         null,
         '',
-        `/room/${params.code}#key=${encodeURIComponent(params.secret)}`,
+        explicit
+          ? `/room/${params.code}#key=${encodeURIComponent(params.secret)}`
+          : `/room/${params.code}`,
       );
       setSession({
         code: params.code,
         secret: params.secret,
+        hasExplicitSecret: explicit,
         name: params.name,
         createIfMissing: false,
       });
@@ -173,11 +181,19 @@ export default function App() {
       <MeetingRoom
         roomCode={session.code}
         roomSecret={session.secret}
+        hasExplicitSecret={session.hasExplicitSecret}
         displayName={session.name}
         localStream={localStream}
         micOn={micOn}
         camOn={camOn}
         createIfMissing={session.createIfMissing}
+        onSecretResolved={(resolvedSecret) => {
+          window.history.replaceState(
+            null,
+            '',
+            `/room/${session.code}#key=${encodeURIComponent(resolvedSecret)}`,
+          );
+        }}
         onToggleMic={toggleMic}
         onToggleCam={toggleCam}
         onLeave={handleLeaveRoom}

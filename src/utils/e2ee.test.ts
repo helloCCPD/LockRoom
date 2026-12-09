@@ -6,8 +6,11 @@ import {
   deriveRoomCrypto,
   encryptBytes,
   encryptJson,
+  generateEcdhKeyPair,
   generateRoomSecret,
   transformMediaFramePayload,
+  unwrapRoomSecretFromPeer,
+  wrapRoomSecretForPeer,
 } from './e2ee.ts';
 
 test('AES-256-GCM encrypts and decrypts chat payloads and detects wrong keys', async () => {
@@ -38,15 +41,32 @@ test('AES-256-GCM encrypts binary file chunks symmetrically', async () => {
   assert.deepEqual(roundtrip, raw);
 });
 
+test('ECDH P-256 key exchange securely transfers room secret for code-only joiners', async () => {
+  const hostSecret = generateRoomSecret();
+  const hostPair = await generateEcdhKeyPair();
+  const guestPair = await generateEcdhKeyPair();
+
+  const wrapped = await wrapRoomSecretForPeer(hostPair.privateKey, guestPair.publicJwk, hostSecret);
+  const unwrapped = await unwrapRoomSecretFromPeer(guestPair.privateKey, hostPair.publicJwk, wrapped);
+
+  assert.equal(unwrapped, hostSecret);
+
+  const hostCtx = await deriveRoomCrypto(hostSecret);
+  const guestCtx = await deriveRoomCrypto(unwrapped);
+  assert.equal(hostCtx.fingerprint, guestCtx.fingerprint);
+
+  const env = await encryptJson(hostCtx.aesKey, { text: 'Code-only join works!' });
+  const dec = await decryptJson<{ text: string }>(guestCtx.aesKey, env);
+  assert.equal(dec.text, 'Code-only join works!');
+});
+
 test('transformMediaFramePayload preserves header bytes and reverses cleanly', async () => {
   const ctx = await deriveRoomCrypto('media-key');
   const frame = new Uint8Array(64);
   for (let i = 0; i < frame.length; i++) frame[i] = i;
 
   const encrypted = transformMediaFramePayload(frame, ctx.rawKeyBytes, 10);
-  // First 10 bytes (codec header) untouched
   assert.deepEqual(encrypted.slice(0, 10), frame.slice(0, 10));
-  // Payload mutated
   assert.notDeepEqual(encrypted.slice(10), frame.slice(10));
 
   const decrypted = transformMediaFramePayload(encrypted, ctx.rawKeyBytes, 10);

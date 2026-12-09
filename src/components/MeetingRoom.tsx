@@ -29,11 +29,13 @@ import { PictureInPictureManager } from './PictureInPictureManager.tsx';
 interface MeetingRoomProps {
   roomCode: string;
   roomSecret: string;
+  hasExplicitSecret: boolean;
   displayName: string;
   localStream: MediaStream | null;
   micOn: boolean;
   camOn: boolean;
   createIfMissing?: boolean;
+  onSecretResolved?: (secret: string) => void;
   onToggleMic: () => void;
   onToggleCam: () => void;
   onLeave: (errorMessage?: string) => void;
@@ -42,11 +44,13 @@ interface MeetingRoomProps {
 export const MeetingRoom: React.FC<MeetingRoomProps> = ({
   roomCode,
   roomSecret,
+  hasExplicitSecret,
   displayName,
   localStream,
   micOn,
   camOn,
   createIfMissing,
+  onSecretResolved,
   onToggleMic,
   onToggleCam,
   onLeave,
@@ -162,6 +166,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
   } = useMeetingRoom({
     roomCode,
     roomSecret,
+    hasExplicitSecret,
     displayName,
     localStream,
     screenStream,
@@ -169,6 +174,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
     camOn,
     screenSharing,
     createIfMissing,
+    onSecretResolved,
     onJoinError: (message) => {
       onLeave(message);
     },
@@ -242,9 +248,12 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({
     }
   }, [isInteractiveCanvasMode, screenSharing, activeSharer?.id, drawInteractiveCanvasWelcome]);
 
+  const activeSecret = cryptoCtx?.secret || roomSecret;
   const inviteUrl = useMemo(() => {
-    return `${window.location.origin}/room/${roomCode}#key=${encodeURIComponent(roomSecret)}`;
-  }, [roomCode, roomSecret]);
+    return activeSecret
+      ? `${window.location.origin}/room/${roomCode}#key=${encodeURIComponent(activeSecret)}`
+      : `${window.location.origin}/room/${roomCode}`;
+  }, [roomCode, activeSecret]);
 
   const activeController = participants.find((p) => p.id === room?.remoteControllerId) ?? null;
   const isSharer = Boolean(selfId && room?.screenSharerId === selfId);
