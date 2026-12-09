@@ -1,0 +1,6 @@
+{
+  "name": "LockRoom",
+  "description": "End-to-end encrypted room meetings with shareable room codes, up to 10 participants, side chat, file sharing, screen sharing with remote mouse control, and Picture-in-Picture.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

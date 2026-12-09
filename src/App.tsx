@@ -1,0 +1,203 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { LobbyScreen } from './components/LobbyScreen.tsx';
+import { MeetingRoom } from './components/MeetingRoom.tsx';
+import { normalizeRoomCode } from './shared/roomLogic.ts';
+import { generateRoomSecret } from './utils/e2ee.ts';
+import { acquireLocalMedia } from './utils/mediaCapture.ts';
+
+interface ActiveSession {
+  code: string;
+  secret: string;
+  name: string;
+  createIfMissing: boolean;
+}
+
+function parseRouteFromLocation(): { code: string; secret: string; autostart: boolean } {
+  const pathMatch = window.location.pathname.match(/^\/room\/([A-Za-z0-9-]+)/);
+  const code = pathMatch?.[1] ? normalizeRoomCode(pathMatch[1]) ?? '' : '';
+  const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  const secret = hashParams.get('key') ?? '';
+  const queryParams = new URLSearchParams(window.location.search);
+  const autostart = queryParams.get('autostart') === '1';
+  return { code, secret, autostart };
+}
+
+export default function App() {
+  const initialRoute = parseRouteFromLocation();
+
+  const [session, setSession] = useState<ActiveSession | null>(null);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [isSimulatedVideo, setIsSimulatedVideo] = useState(false);
+  const [micOn, setMicOn] = useState(true);
+  const [camOn, setCamOn] = useState(true);
+  const [lobbyError, setLobbyError] = useState<string | null>(null);
+
+  const cleanupMediaRef = useRef<(() => void) | null>(null);
+  const autostartRanRef = useRef(false);
+
+  // Acquire local media once on mount
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      const res = await acquireLocalMedia('Host', true, true);
+      if (!mounted) {
+        res.cleanup();
+        return;
+      }
+      cleanupMediaRef.current = res.cleanup;
+      setLocalStream(res.stream);
+      setIsSimulatedVideo(res.isSimulatedVideo);
+    })();
+    return () => {
+      mounted = false;
+      cleanupMediaRef.current?.();
+    };
+  }, []);
+
+  const toggleMic = useCallback(() => {
+    setMicOn((prev) => {
+      const next = !prev;
+      localStream?.getAudioTracks().forEach((t) => {
+        t.enabled = next;
+      });
+      return next;
+    });
+  }, [localStream]);
+
+  const toggleCam = useCallback(() => {
+    setCamOn((prev) => {
+      const next = !prev;
+      localStream?.getVideoTracks().forEach((t) => {
+        t.enabled = next;
+      });
+      return next;
+    });
+  }, [localStream]);
+
+  const refreshVirtualAvatarIfNeeded = useCallback(
+    async (displayName: string) => {
+      if (!isSimulatedVideo) return;
+      cleanupMediaRef.current?.();
+      const res = await acquireLocalMedia(displayName, micOn, camOn);
+      cleanupMediaRef.current = res.cleanup;
+      res.stream.getAudioTracks().forEach((t) => {
+        t.enabled = micOn;
+      });
+      res.stream.getVideoTracks().forEach((t) => {
+        t.enabled = camOn;
+      });
+      setLocalStream(res.stream);
+      setIsSimulatedVideo(res.isSimulatedVideo);
+    },
+    [camOn, isSimulatedVideo, micOn],
+  );
+
+  const handleCreateRoom = useCallback(
+    async (displayName: string) => {
+      setLobbyError(null);
+      await refreshVirtualAvatarIfNeeded(displayName);
+      const res = await fetch('/api/rooms', { method: 'POST' });
+      if (!res.ok) {
+        throw new Error('Could not reach meeting server to create room.');
+      }
+      const data = (await res.json()) as { code: string };
+      const secret = generateRoomSecret();
+      window.history.replaceState(
+        null,
+        '',
+        `/room/${data.code}#key=${encodeURIComponent(secret)}`,
+      );
+      setSession({
+        code: data.code,
+        secret,
+        name: displayName,
+        createIfMissing: true,
+      });
+    },
+    [refreshVirtualAvatarIfNeeded],
+  );
+
+  const handleJoinRoom = useCallback(
+    async (params: { code: string; secret: string; name: string }) => {
+      setLobbyError(null);
+      await refreshVirtualAvatarIfNeeded(params.name);
+      const checkRes = await fetch(`/api/rooms/${encodeURIComponent(params.code)}`);
+      if (checkRes.ok) {
+        const info = (await checkRes.json()) as {
+          exists: boolean;
+          participantCount: number;
+          maxParticipants: number;
+        };
+        if (!info.exists) {
+          throw new Error(`No active meeting found for code ${params.code}.`);
+        }
+        if (info.participantCount >= info.maxParticipants) {
+          throw new Error(
+            `Room ${params.code} is full (${info.participantCount}/${info.maxParticipants} participants).`,
+          );
+        }
+      }
+
+      window.history.replaceState(
+        null,
+        '',
+        `/room/${params.code}#key=${encodeURIComponent(params.secret)}`,
+      );
+      setSession({
+        code: params.code,
+        secret: params.secret,
+        name: params.name,
+        createIfMissing: false,
+      });
+    },
+    [refreshVirtualAvatarIfNeeded],
+  );
+
+  // Support ?autostart=1 for automated testing / quick room launch
+  useEffect(() => {
+    if (autostartRanRef.current || !initialRoute.autostart || session) return;
+    autostartRanRef.current = true;
+    handleCreateRoom('Host User').catch(() => {});
+  }, [handleCreateRoom, initialRoute.autostart, session]);
+
+  const handleLeaveRoom = useCallback((errorMessage?: string) => {
+    setSession(null);
+    window.history.replaceState(null, '', '/');
+    if (errorMessage) {
+      setLobbyError(errorMessage);
+    }
+  }, []);
+
+  if (session) {
+    return (
+      <MeetingRoom
+        roomCode={session.code}
+        roomSecret={session.secret}
+        displayName={session.name}
+        localStream={localStream}
+        micOn={micOn}
+        camOn={camOn}
+        createIfMissing={session.createIfMissing}
+        onToggleMic={toggleMic}
+        onToggleCam={toggleCam}
+        onLeave={handleLeaveRoom}
+      />
+    );
+  }
+
+  return (
+    <LobbyScreen
+      initialCode={initialRoute.code}
+      initialSecret={initialRoute.secret}
+      localStream={localStream}
+      isSimulatedVideo={isSimulatedVideo}
+      micOn={micOn}
+      camOn={camOn}
+      onToggleMic={toggleMic}
+      onToggleCam={toggleCam}
+      onCreateRoom={handleCreateRoom}
+      onJoinRoom={handleJoinRoom}
+      externalError={lobbyError}
+    />
+  );
+}
